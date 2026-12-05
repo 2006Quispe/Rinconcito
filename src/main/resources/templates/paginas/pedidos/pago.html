@@ -624,6 +624,21 @@
 
                     </section>
 
+                    <section class="panel" th:if="${pedidoDemoApto}">
+                        <div class="titulo-panel">
+                            <div class="titulo-icono"><i class="bi bi-flask"></i></div>
+                            <div>
+                                <span>Entorno de prueba</span>
+                                <h2>Probar confirmación del pedido</h2>
+                            </div>
+                        </div>
+                        <p>La simulación confirma el pedido para revisar el flujo. No procesa pagos reales, no emite nota de venta ni acumula puntos.</p>
+                        <a class="boton-principal"
+                           th:href="@{/pedidos/pago-demo(codigo=${pedido.codigoPedido})}">
+                            Abrir pago de demostración
+                        </a>
+                    </section>
+
                     <!-- PAGO RECHAZADO -->
 
                     <section class="panel estado-panel"

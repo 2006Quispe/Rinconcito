@@ -24,7 +24,7 @@
 
         <div th:replace="~{fragments/aviso-correo :: aviso('pedido', true)}"></div>
 
-        <form th:action="@{/pedidos/consultar}" method="get" class="card shadow-sm mb-4">
+        <form th:unless="${seguimientoPrivado}" th:action="@{/pedidos/consultar}" method="get" class="card shadow-sm mb-4">
             <div class="card-body">
                 <label class="form-label">Codigo de pedido</label>
                 <div class="input-group">
@@ -40,6 +40,11 @@
                 <h5 class="card-title">Resultado</h5>
                 <p class="mb-1">Codigo: <strong th:text="${pedido.codigoPedido}"></strong></p>
                 <p class="mb-1">Estado pedido: <strong th:text="${pedido.estado}"></strong></p>
+                <p class="small text-muted" th:if="${pedido.fechaActualizacion != null}" th:text="'Última actualización: ' + ${#temporals.format(pedido.fechaActualizacion, 'dd/MM/yyyy HH:mm')}"></p>
+                <div class="my-3" th:if="${pedido.tipoPedido.name() != 'PRESENCIAL' and pedido.estado.name() != 'PENDIENTE_PAGO' and pedido.estado.name() != 'PENDIENTE_VALIDACION' and pedido.estado.name() != 'CANCELADO'}">
+                    <h6>Avance de tu pedido</h6><div class="d-flex flex-wrap gap-2">
+                        <span class="badge" th:each="paso : ${ {'RECIBIDO', 'EN_PREPARACION', pedido.tipoPedido.name() == 'DELIVERY' ? 'EN_CAMINO' : 'LISTO_PARA_RECOGER', 'ENTREGADO'} }" th:classappend="${pedido.avanceEntrega == paso} ? 'bg-success' : 'bg-secondary'" th:text="${paso}"></span>
+                    </div></div>
                 <p class="mb-1 text-success" th:if="${pedido.descuentoClub != null and pedido.descuentoClub > 0}">
                     Cupón del Club: <strong th:text="'- S/ ' + ${pedido.descuentoClub}"></strong>
                 </p>
@@ -50,7 +55,7 @@
                 </p>
                 <ul class="small" th:if="${detalles != null}">
                     <li th:each="d : ${detalles}"
-                        th:text="${d.producto.nombre + ' x ' + d.cantidad + ' = S/ ' + d.subtotal}"></li>
+                        th:text="${d.nombreMostrado + ' x ' + d.cantidad + ' = S/ ' + d.subtotalNeto}"></li>
                 </ul>
                 <div class="alert mt-3 mb-0"
                      th:classappend="${pedido.estado.name() == 'CONFIRMADO'} ? 'alert-success' : (${pedido.estado.name() == 'PENDIENTE_VALIDACION'} ? 'alert-warning' : 'alert-secondary')"
@@ -63,6 +68,7 @@
                         Ir a pagar / reenviar evidencia
                     </a>
                 </div>
+                <div class="mt-3" th:if="${tokenSeguimiento != null}"><a class="btn btn-outline-success" th:href="@{/pedidos/seguimiento/{token}(token=${tokenSeguimiento})}">Compartir enlace de seguimiento</a></div>
             </div>
         </div>
     </section>

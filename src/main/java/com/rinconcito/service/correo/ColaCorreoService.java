@@ -16,6 +16,8 @@ public class ColaCorreoService {
     private final JdbcTemplate jdbc;
     private final DetallePedidoRepository detalles;
     private final boolean habilitado;
+    @Value("${app.url-publica:http://localhost:8081}")
+    private String urlPublica = "http://localhost:8081";
 
     public ColaCorreoService(JdbcTemplate jdbc, DetallePedidoRepository detalles,
                             @Value("${app.correo.habilitado:false}") boolean habilitado) {
@@ -42,6 +44,25 @@ public class ColaCorreoService {
     }
 
     @Transactional
+    public void pedidoPagoDemo(Pedido pedido, String destinatario, String metodo) {
+        if (!habilitado) return;
+        StringBuilder texto = new StringBuilder("Tu pedido ").append(pedido.getCodigoPedido())
+                .append(" está confirmado.\nModalidad: ").append(pedido.getTipoPedido());
+        for (DetallePedido detalle : detalles.findByPedido(pedido)) {
+            texto.append("\n").append(detalle.getCantidad()).append(" × ").append(detalle.getNombreMostrado());
+        }
+        if (pedido.getTokenSeguimiento() != null) {
+            texto.append("\nSeguimiento: ").append(urlPublica.replaceFirst("/+$", ""))
+                    .append("/pedidos/seguimiento/").append(pedido.getTokenSeguimiento());
+        }
+        texto.append("\nDelivery: S/ ").append(pedido.getCostoDelivery());
+        texto.append("\nPago simulado: ").append(metodo).append(" · S/ ").append(pedido.getTotal())
+                .append("\nModo de prueba. Sin cobro real.");
+        guardar("PEDIDO", pedido.getIdPedido(), destinatario,
+                "Comprobante de pedido - " + pedido.getCodigoPedido(), texto.toString(), false);
+    }
+
+    @Transactional
     public void reserva(Reserva reserva, String destinatario) {
         if (!habilitado) return;
         String texto = "Hemos registrado tu reserva " + reserva.getCodigoReserva()
@@ -54,6 +75,22 @@ public class ColaCorreoService {
                 : "\nTu reserva esta confirmada y no requiere pago de entrada.");
         guardar("RESERVA", reserva.getIdReserva(), destinatario,
                 "Reserva registrada - " + reserva.getCodigoReserva(), texto, false);
+    }
+
+    @Transactional
+    public void reservaPagoDemo(Reserva reserva, String destinatario, String metodo) {
+        if (!habilitado) return;
+        String texto = "Tu reserva " + reserva.getCodigoReserva() + " está confirmada."
+                + "\nEvento: " + reserva.getEvento().getTitulo()
+                + "\nFecha: " + reserva.getFechaReserva()
+                + "\nHora: " + reserva.getHoraInicio()
+                + "\nPersonas: " + reserva.getNumeroPersonas()
+                + "\nPiso: " + reserva.getPisoSolicitado().getNombre()
+                + "\nMesa: " + reserva.getMesa().getNumero()
+                + "\nPago simulado: " + metodo + " · S/ " + reserva.getMontoReserva()
+                + "\nModo de prueba. Sin cobro real.";
+        guardar("RESERVA", reserva.getIdReserva(), destinatario,
+                "Reserva confirmada - " + reserva.getCodigoReserva(), texto, false);
     }
 
     @Transactional
@@ -97,7 +134,7 @@ public class ColaCorreoService {
     }
 
     public static boolean correoValido(String correo) {
-        if (correo == null || correo.isBlank() || correo.length() > 120 || correo.contains("\r") || correo.contains("\n")) return false;
+        if (correo == null || correo.isBlank() || correo.length() > 250 || correo.contains("\r") || correo.contains("\n")) return false;
         String normal = correo.toLowerCase(java.util.Locale.ROOT);
         if (normal.endsWith("@invitado.rinconcito.pe") || normal.endsWith(".local")) return false;
         try {

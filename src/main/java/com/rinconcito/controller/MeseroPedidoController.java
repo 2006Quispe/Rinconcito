@@ -277,6 +277,37 @@ public class MeseroPedidoController {
         return "redirect:/mesero/pedidos";
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.rinconcito.repository.PedidoRepository pedidosEnLinea;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.rinconcito.service.PagoPedidoService despacho;
+
+    @PostMapping("/pedidos/{codigo}/avance")
+    public String avanzarPedidoEnLinea(@PathVariable String codigo, @RequestParam String desde,
+                                      RedirectAttributes redirect) {
+        try {
+            despacho.avanzarEntrega(codigo, desde);
+        } catch (IllegalStateException error) {
+            redirect.addFlashAttribute("error", error.getMessage());
+        }
+        return "redirect:/mesero/pedidos/en-linea";
+    }
+
+    @GetMapping("/pedidos/en-linea")
+    public String listarPedidosEnLinea(Model model) {
+        model.addAttribute("titulo", "Pedidos en línea");
+        Map<Integer, List<DetallePedido>> detallesPorPedido = new LinkedHashMap<>();
+        var enLinea = pedidosEnLinea.findByTipoPedidoNotAndEstadoOrderByFechaRegistroAsc(
+                Pedido.TipoPedido.PRESENCIAL, Pedido.EstadoPedido.CONFIRMADO);
+        model.addAttribute("pedidosEnLinea", enLinea);
+        for (Pedido pedido : enLinea) {
+            detallesPorPedido.put(pedido.getIdPedido(), despacho.detallesDe(pedido));
+        }
+        model.addAttribute("detallesPorPedido", detallesPorPedido);
+        return "paginas/mesero/pedidos-en-linea";
+    }
+
     @GetMapping("/pedidos")
     public String listarPedidosActivos(
             Model model

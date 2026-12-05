@@ -36,7 +36,7 @@ public class PedidoService {
     @org.springframework.beans.factory.annotation.Autowired
     private ClubPuntosService clubPuntosService;
 
-    @Value("${app.delivery.costo-soles:0}")
+    @Value("${app.delivery.costo-soles:10}")
     private int costoDeliveryConfigurado;
 
     public int getCostoDelivery() {
@@ -111,6 +111,16 @@ public class PedidoService {
             PedidoFormDTO dto,
             List<CarritoItemDTO> itemsCarrito,
             Usuario clienteLogueado
+    ) {
+        return crearPedido(dto, itemsCarrito, clienteLogueado, false);
+    }
+
+    @Transactional
+    public Pedido crearPedido(
+            PedidoFormDTO dto,
+            List<CarritoItemDTO> itemsCarrito,
+            Usuario clienteLogueado,
+            boolean pagoDemo
     ) {
         if (dto == null) {
             throw new IllegalStateException(
@@ -218,10 +228,12 @@ public class PedidoService {
             pedido.getDireccion().getDireccion();
         }
 
-        colaCorreoService.pedido(pedido,
-                clienteLogueado != null && clienteLogueado.getRol() != null
-                        && "CLIENTE".equals(clienteLogueado.getRol().getNombre())
-                        ? clienteLogueado.getCorreo() : dto.getCorreo());
+        if (!pagoDemo) {
+            colaCorreoService.pedido(pedido,
+                    clienteLogueado != null && clienteLogueado.getRol() != null
+                            && "CLIENTE".equals(clienteLogueado.getRol().getNombre())
+                            ? clienteLogueado.getCorreo() : dto.getCorreo());
+        }
         return pedido;
     }
 

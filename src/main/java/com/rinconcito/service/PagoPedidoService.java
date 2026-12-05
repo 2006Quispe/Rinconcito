@@ -14,6 +14,7 @@ import com.rinconcito.repository.DetallePedidoRepository;
 import com.rinconcito.repository.MesaRepository;
 import com.rinconcito.repository.PagoRepository;
 import com.rinconcito.repository.PedidoRepository;
+import com.rinconcito.service.correo.ColaCorreoService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -32,6 +33,7 @@ public class PagoPedidoService {
     private final NotaVentaService notaVentaService;
     private final MesaRepository mesaRepository;
     private final ClubPuntosService clubPuntosService;
+    private final ColaCorreoService colaCorreoService;
 
     public PagoPedidoService(
             PedidoRepository pedidoRepository,
@@ -40,7 +42,8 @@ public class PagoPedidoService {
             EvidenciaStorageService evidenciaStorageService,
             NotaVentaService notaVentaService,
             MesaRepository mesaRepository,
-            ClubPuntosService clubPuntosService
+            ClubPuntosService clubPuntosService,
+            ColaCorreoService colaCorreoService
     ) {
         this.pedidoRepository =
                 pedidoRepository;
@@ -62,6 +65,7 @@ public class PagoPedidoService {
 
         this.clubPuntosService =
                 clubPuntosService;
+        this.colaCorreoService = colaCorreoService;
     }
 
     @Transactional(readOnly = true)
@@ -75,6 +79,59 @@ public class PagoPedidoService {
         return pedidoRepository.findByCodigoPedido(
                 codigo.trim()
         );
+    }
+
+    @Transactional(readOnly = true)
+    public boolean esPedidoAptoParaPagoDemo(Pedido pedido) {
+        if (pedido == null
+                || pedido.getTipoPedido() == TipoPedido.PRESENCIAL
+                || pedido.getEstado() != EstadoPedido.PENDIENTE_PAGO
+                || (pedido.getDescuentoClub() != null && pedido.getDescuentoClub() > 0)) {
+            return false;
+        }
+        return detallePedidoRepository.findByPedido(pedido).stream()
+                .noneMatch(DetallePedido::isRecompensaClub);
+    }
+
+    /** Confirma un pedido solo para demostraciones; no registra dinero real. */
+    @Transactional
+    public synchronized Pedido confirmarPagoDemo(String codigoPedido, String destinatario, String medio) {
+        if (codigoPedido == null || codigoPedido.isBlank()) {
+            throw new IllegalStateException("Indica el código del pedido.");
+        }
+        String medioNormalizado = medio == null ? "" : medio.trim().toUpperCase();
+        if (!List.of("TARJETA", "YAPE", "PLIN").contains(medioNormalizado)) {
+            throw new IllegalStateException("Selecciona un medio de pago de demostración válido.");
+        }
+
+        Pedido pedido = pedidoRepository.findByCodigoPedido(codigoPedido.trim())
+                .orElseThrow(() -> new IllegalStateException("No se encontró el pedido."));
+        if (pedido.getTipoPedido() == TipoPedido.PRESENCIAL) {
+            throw new IllegalStateException("La simulación solo está disponible para pedidos online.");
+        }
+        if (pedido.getEstado() != EstadoPedido.PENDIENTE_PAGO) {
+            throw new IllegalStateException("El pedido ya no está pendiente de pago.");
+        }
+        if ((pedido.getDescuentoClub() != null && pedido.getDescuentoClub() > 0)
+                || detallePedidoRepository.findByPedido(pedido).stream().anyMatch(DetallePedido::isRecompensaClub)) {
+            throw new IllegalStateException("Los pedidos con recompensas o cupones del Club deben seguir el flujo normal de pago.");
+        }
+        validarTotalPedido(pedido);
+
+        pedido.setEstado(EstadoPedido.CONFIRMADO);
+        pedido.habilitarSeguimiento();
+        pedido = pedidoRepository.save(pedido);
+        inicializarPedido(pedido);
+        colaCorreoService.pedidoPagoDemo(pedido, destinatario, medioNormalizado);
+        return pedido;
+    }
+
+    @Transactional
+    public Pedido avanzarEntrega(String codigoPedido, String desde) {
+        Pedido pedido = pedidoRepository.bloquearPorCodigo(codigoPedido)
+                .orElseThrow(() -> new IllegalStateException("No se encontró el pedido."));
+        pedido.avanzarEntrega(desde);
+        return pedidoRepository.save(pedido);
     }
 
     @Transactional(readOnly = true)
@@ -539,6 +596,7 @@ public class PagoPedidoService {
         pedido.setEstado(
                 EstadoPedido.CONFIRMADO
         );
+        pedido.habilitarSeguimiento();
 
         pedido =
                 pedidoRepository.save(pedido);

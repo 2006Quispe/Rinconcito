@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class PedidoFormDTO {
-
     private String tipoEntrega = "DELIVERY";
     private String codigoCupon;
 

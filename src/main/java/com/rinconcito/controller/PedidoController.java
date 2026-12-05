@@ -8,6 +8,7 @@ import com.rinconcito.entity.Pedido.EstadoPedido;
 import com.rinconcito.entity.Pedido.TipoPedido;
 import com.rinconcito.entity.Pedido;
 import com.rinconcito.entity.Usuario;
+import com.rinconcito.repository.PedidoRepository;
 import com.rinconcito.repository.UsuarioRepository;
 import com.rinconcito.service.CarritoService;
 import com.rinconcito.service.ConfiguracionRestauranteService;
@@ -15,6 +16,7 @@ import com.rinconcito.service.PagoPedidoService;
 import com.rinconcito.service.PedidoService;
 import com.rinconcito.service.correo.ColaCorreoService;
 import jakarta.servlet.http.HttpSession;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -23,13 +25,20 @@ import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 @Controller
 public class PedidoController {
+
+    private static final String PEDIDO_DEMO_SESSION = "rinconcito.pedido.demo.codigo";
+
+    private record CheckoutDemo(String codigo, String destinatario) {}
 
     @Autowired
     private ColaCorreoService colaCorreoService;
@@ -37,9 +46,17 @@ public class PedidoController {
     @Value("${app.correo.habilitado:false}")
     private boolean correoHabilitado;
 
+    @Value("${app.pedidos.pago-demo.habilitado:true}")
+    private boolean pagoDemoHabilitado;
+
     @ModelAttribute("correoHabilitado")
     public boolean correoHabilitado() {
         return correoHabilitado;
+    }
+
+    @ModelAttribute("pagoDemoHabilitado")
+    public boolean pagoDemoHabilitado() {
+        return pagoDemoHabilitado;
     }
 
 
@@ -49,6 +66,9 @@ public class PedidoController {
     private final ConfiguracionRestauranteService
             configuracionRestauranteService;
     private final UsuarioRepository usuarioRepository;
+
+    @Autowired
+    private PedidoRepository pedidoRepository;
 
     public PedidoController(
             PedidoService pedidoService,
@@ -152,14 +172,34 @@ public class PedidoController {
                             authentication
                     );
 
+            boolean iniciarPagoDemo = pagoDemoHabilitado
+                    && (pedidoForm.getCodigoCupon() == null || pedidoForm.getCodigoCupon().isBlank());
+            String destinatario = pedidoForm.getCorreo();
+            if (cliente != null && (destinatario == null || destinatario.isBlank())) {
+                destinatario = cliente.getCorreo();
+            }
+            destinatario = destinatario == null ? null : destinatario.trim();
+            if (iniciarPagoDemo && !ColaCorreoService.correoValido(destinatario)) {
+                throw new IllegalStateException("Ingresa un correo válido para recibir la confirmación de prueba.");
+            }
+            pedidoForm.setCorreo(destinatario);
+
             Pedido pedido =
                     pedidoService.crearPedido(
                             pedidoForm,
                             carritoService.obtenerItems(
                                     session
                             ),
-                            cliente
+                            cliente,
+                            iniciarPagoDemo
                     );
+
+            if (iniciarPagoDemo && pagoPedidoService.esPedidoAptoParaPagoDemo(pedido)) {
+                session.setAttribute(PEDIDO_DEMO_SESSION,
+                        new CheckoutDemo(pedido.getCodigoPedido(), destinatario));
+                carritoService.vaciar(session);
+                return "redirect:/pedidos/pago-demo";
+            }
 
             redirectAttributes.addFlashAttribute(
                     "exito",
@@ -195,6 +235,7 @@ public class PedidoController {
                 "titulo",
                 "Pagar pedido"
         );
+        model.addAttribute("pagoDemoHabilitado", pagoDemoHabilitado);
 
         if (codigo == null || codigo.isBlank()) {
             model.addAttribute(
@@ -217,6 +258,8 @@ public class PedidoController {
                             "pedido",
                             pedido
                     );
+                    model.addAttribute("pedidoDemoApto",
+                            pagoDemoHabilitado && pagoPedidoService.esPedidoAptoParaPagoDemo(pedido));
 
                     model.addAttribute(
                             "detalles",
@@ -271,6 +314,84 @@ public class PedidoController {
 
                     return "paginas/pedidos/pago";
                 });
+    }
+
+    @GetMapping("/pedidos/pago-demo")
+    public String mostrarPagoDemo(
+            @RequestParam(value = "codigo", required = false) String codigo,
+            Model model,
+            HttpSession session
+    ) {
+        model.addAttribute("titulo", "Pago de demostración");
+        model.addAttribute("puedePagar", false);
+        if (!pagoDemoHabilitado) {
+            model.addAttribute("error", "El pago de demostración está deshabilitado.");
+            return "paginas/pedidos/pago-demo";
+        }
+        CheckoutDemo checkout = checkoutDemoDeEstaSesion(codigo, session);
+        if (checkout == null) {
+            model.addAttribute("error", "La demostración solo está disponible en la sesión donde registraste este pedido.");
+            return "paginas/pedidos/pago-demo";
+        }
+        return pagoPedidoService.buscarPorCodigo(checkout.codigo())
+                .filter(pedido -> pedido.getTipoPedido() != TipoPedido.PRESENCIAL)
+                .map(pedido -> {
+                    model.addAttribute("pedido", pedido);
+                    boolean puedePagar = pagoPedidoService.esPedidoAptoParaPagoDemo(pedido);
+                    model.addAttribute("puedePagar", puedePagar);
+                    model.addAttribute("puedeSimular", puedePagar);
+                    model.addAttribute("pedidoPagoDemo", pedido);
+                    model.addAttribute("detallesPagoDemo", pagoPedidoService.detallesDe(pedido));
+                    String modalidad = pedido.getTipoPedido() == TipoPedido.DELIVERY
+                            ? "Delivery · S/ " + pedido.getCostoDelivery()
+                            : "Recojo en local";
+                    model.addAttribute("resumenDemo", modalidad);
+                    return "paginas/pedidos/pago-demo";
+                })
+                .orElseGet(() -> {
+                    model.addAttribute("error", "No se encontró un pedido online con ese código.");
+                    return "paginas/pedidos/pago-demo";
+                });
+    }
+
+    @PostMapping("/pedidos/pago-demo")
+    public String confirmarPagoDemo(
+            @RequestParam("codigo") String codigo,
+            @RequestParam("metodo") String medio,
+            @RequestParam("aprobado") boolean aprobado,
+            HttpSession session,
+            RedirectAttributes redirectAttributes
+    ) {
+        String codigoLimpio = codigo == null ? "" : codigo.trim();
+        try {
+            if (!pagoDemoHabilitado) {
+                throw new IllegalStateException("El pago de demostración está deshabilitado.");
+            }
+            CheckoutDemo checkout = checkoutDemoDeEstaSesion(codigoLimpio, session);
+            if (checkout == null) {
+                throw new IllegalStateException("La demostración solo está disponible en la sesión donde registraste este pedido.");
+            }
+            if (!aprobado) {
+                redirectAttributes.addFlashAttribute("error", "Pago de prueba rechazado; puedes intentarlo otra vez.");
+                return "redirect:/pedidos/pago-demo?codigo=" + codigoLimpio;
+            }
+            Pedido pedido = pagoPedidoService.confirmarPagoDemo(codigoLimpio, checkout.destinatario(), medio);
+            session.setAttribute("ultimoPedidoConfirmado", pedido.getCodigoPedido());
+            session.removeAttribute(PEDIDO_DEMO_SESSION);
+            redirectAttributes.addFlashAttribute("exito",
+                    "Pedido confirmado en modo de demostración. No se realizó ningún cobro real ni se generaron puntos.");
+            return "redirect:/pedidos/consultar?codigo=" + pedido.getCodigoPedido();
+        } catch (IllegalStateException e) {
+            redirectAttributes.addFlashAttribute("error", e.getMessage());
+            return "redirect:/pedidos/pago-demo?codigo=" + codigoLimpio;
+        }
+    }
+
+    private CheckoutDemo checkoutDemoDeEstaSesion(String codigo, HttpSession session) {
+        Object valor = session.getAttribute(PEDIDO_DEMO_SESSION);
+        if (!(valor instanceof CheckoutDemo checkout)) return null;
+        if (codigo == null || codigo.isBlank()) return checkout;
+        return codigo.trim().equals(checkout.codigo()) ? checkout : null;
     }
 
     /*
@@ -365,7 +486,8 @@ public class PedidoController {
                     required = false
             )
             String codigo,
-            Model model
+            Model model,
+            HttpSession session
     ) {
         model.addAttribute(
                 "titulo",
@@ -393,6 +515,11 @@ public class PedidoController {
                             "pedido",
                             pedido
                     );
+
+                    if (pedido.getTokenSeguimiento() != null
+                            && pedido.getCodigoPedido().equals(session.getAttribute("ultimoPedidoConfirmado"))) {
+                        model.addAttribute("tokenSeguimiento", pedido.getTokenSeguimiento());
+                    }
 
                     model.addAttribute(
                             "detalles",
@@ -437,6 +564,27 @@ public class PedidoController {
 
                     return "paginas/pedidos/consultar";
                 });
+    }
+
+    @GetMapping("/pedidos/seguimiento/{token}")
+    public String seguimiento(
+            @PathVariable String token,
+            Model model,
+            HttpServletResponse respuesta
+    ) {
+        respuesta.setHeader("Cache-Control", "no-store");
+        respuesta.setHeader("Referrer-Policy", "no-referrer");
+        Pedido pedido = pedidoRepository.findByTokenSeguimiento(token)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        inicializarPedido(pedido);
+        model.addAttribute("titulo", "Seguimiento del pedido");
+        model.addAttribute("pedido", pedido);
+        model.addAttribute("detalles", pagoPedidoService.detallesDe(pedido));
+        model.addAttribute("seguimientoPrivado", true);
+        model.addAttribute("mensajeEstado", mensajeConsulta(pedido,
+                pagoPedidoService.ultimoPagoDe(pedido).orElse(null)));
+        model.addAttribute("mensajeTraslado", mensajeEntrega(pedido));
+        return "paginas/pedidos/consultar";
     }
 
     private void cargarDatosCheckout(
